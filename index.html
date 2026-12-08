@@ -187,9 +187,28 @@ function refreshButtons() {
 function setDevice(state) {
   picoOnline = state === "online";
   const b = $("dev");
-  b.className = "badge" + (state === "online" ? " online" : state === "offline" ? " offline" : "");
-  b.textContent = { online: "Pico オンライン", offline: "Pico オフライン" }[state] || state;
+  b.className = "badge" + (state === "online" ? " online" : (state === "offline" || state === "noresp") ? " offline" : "");
+  b.textContent = { online: "Pico オンライン", offline: "Pico オフライン", noresp: "Pico 応答なし" }[state] || state;
   refreshButtons();
+}
+
+// ---- Pico の生存監視 ----
+// ブローカーの offline 通知(LWT)は電源断から最大 1.5×keepalive 遅れるため、
+// Pico が定期的に送るハートビート(hb)が途切れたら画面側で先に「応答なし」にする。
+const HB_TIMEOUT_MS = 50000;
+let lastSeen = 0, statusMsg = "未接続", hbTimer = null;
+function seen() {
+  lastSeen = Date.now();
+  if (statusMsg === "online" && !picoOnline) { setDevice("online"); log("Pico: 応答が戻りました"); }
+}
+function startHbWatch() {
+  clearInterval(hbTimer);
+  lastSeen = Date.now();                 // 接続直後は猶予を与える
+  hbTimer = setInterval(() => {
+    if (statusMsg === "online" && picoOnline && Date.now() - lastSeen > HB_TIMEOUT_MS) {
+      setDevice("noresp"); log("Pico: ハートビートが途絶えました");
+    }
+  }, 5000);
 }
 function setPc(state) {
   pcState = state;
@@ -303,6 +322,8 @@ function connect() {
     log("ブローカーに接続しました");
     $("connect").disabled = true; $("disconnect").disabled = false; $("settings").open = false;
     client.subscribe([`${base}/status`, `${base}/pc/state`, `${base}/power/event`, `${base}/config/pc`], { qos: 1 });
+    client.subscribe(`${base}/hb`, { qos: 0 });
+    startHbWatch();
     refreshButtons();
   });
   client.on("reconnect", () => log("再接続中…"));
@@ -310,8 +331,14 @@ function connect() {
   client.on("error", err => log("エラー: " + err.message));
   client.on("message", (topic, payload) => {
     const msg = payload.toString();
-    if (topic === `${base}/status`) { setDevice(msg); log(`Pico: ${msg}`); }
-    else if (topic === `${base}/pc/state`) { setPc(msg); log(`PC: ${msg}`); }
+    if (topic === `${base}/hb`) { seen(); return; }
+    if (topic === `${base}/status`) {
+      statusMsg = msg; setDevice(msg); log(`Pico: ${msg}`);
+      if (msg === "online") lastSeen = Date.now();
+      return;
+    }
+    if (topic === `${base}/power/event`) seen();   // pc/state は retain なので生存の根拠にしない
+    if (topic === `${base}/pc/state`) { setPc(msg); log(`PC: ${msg}`); }
     else if (topic === `${base}/config/pc`) { try { onConfig(JSON.parse(msg)); } catch (e) {} }
     else if (topic === `${base}/power/event`) {
       try { const ev = JSON.parse(msg); log(`← ${ev.event} ${ev.cmd || ""} ${ev.reason || ""}`); onEvent(ev); } catch (e) {}
@@ -321,6 +348,7 @@ function connect() {
 function disconnect() {
   if (client) client.end(true);
   client = null;
+  clearInterval(hbTimer); statusMsg = "未接続";
   $("connect").disabled = false; $("disconnect").disabled = true;
   setDevice("未接続"); log("切断しました");
 }
