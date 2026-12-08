@@ -1,0 +1,333 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="theme-color" content="#14161b">
+<meta name="robots" content="noindex, nofollow">
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="icon" type="image/png" href="icon-192.png">
+<link rel="apple-touch-icon" href="icon-180.png">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-title" content="PC電源">
+<title>PC Power Remote</title>
+<script src="https://unpkg.com/mqtt@5.10.1/dist/mqtt.min.js"></script>
+<style>
+  :root {
+    --bg: #f5f6f8; --card: #fff; --text: #1d2330; --muted: #6b7280; --line: #e3e6eb;
+    --on: #16a34a; --on-bg: #dcfce7; --off: #9ca3af; --off-bg: #f1f2f4;
+    --accent: #2563eb; --warn: #dc2626; --warn-bg: #fee2e2; --amber: #b45309;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root { --bg: #14161b; --card: #1e2128; --text: #e6e8ec; --muted: #9aa1ad; --line: #2d313a;
+            --on-bg: #14341f; --off: #6b7280; --off-bg: #262a32; --warn-bg: #3b1717; --amber: #f59e0b; }
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--bg); color: var(--text);
+         font-family: system-ui, -apple-system, "Segoe UI", "Hiragino Sans", "Yu Gothic UI", sans-serif; }
+  main { max-width: 480px; margin: 0 auto; padding: 16px; }
+  header { display: flex; align-items: center; justify-content: space-between; margin: 4px 0 16px; }
+  h1 { font-size: 1.15rem; margin: 0; }
+  .badge { font-size: .75rem; padding: 4px 10px; border-radius: 999px; background: var(--off-bg); color: var(--muted); }
+  .badge.online { background: var(--on-bg); color: var(--on); }
+  .badge.offline { background: var(--warn-bg); color: var(--warn); }
+  .card { background: var(--card); border: 1px solid var(--line); border-radius: 14px; padding: 18px; margin-bottom: 12px; }
+  .pc { display: flex; align-items: center; gap: 16px; }
+  .pcicon { width: 64px; height: 64px; border-radius: 16px; background: var(--off-bg); display: grid; place-items: center; flex: none; }
+  .pcicon svg { width: 34px; height: 34px; stroke: var(--off); }
+  .pcicon.on { background: var(--on-bg); } .pcicon.on svg { stroke: var(--on); }
+  .pcstate { font-size: 1.5rem; font-weight: 600; }
+  .sub { font-size: .8rem; color: var(--muted); margin-top: 2px; }
+  button { font: inherit; border: 0; border-radius: 12px; cursor: pointer; }
+  button:disabled { opacity: .4; cursor: not-allowed; }
+  .power { width: 100%; padding: 22px 16px; background: var(--accent); color: #fff; font-size: 1.15rem; font-weight: 600;
+           display: flex; align-items: center; justify-content: center; gap: 10px; }
+  .power svg { width: 26px; height: 26px; stroke: #fff; }
+  .force { width: 100%; padding: 12px; margin-top: 10px; background: transparent; color: var(--warn);
+           border: 1px solid var(--warn); font-size: .9rem; }
+  .hint { font-size: .75rem; color: var(--muted); text-align: center; margin-top: 8px; }
+  .progress { height: 6px; border-radius: 3px; background: var(--off-bg); overflow: hidden; margin-top: 14px; visibility: hidden; }
+  .progress > div { height: 100%; width: 0; background: var(--accent); }
+  .result { font-size: .9rem; margin-top: 10px; min-height: 1.3em; text-align: center; }
+  .result.ok { color: var(--on); } .result.ng { color: var(--warn); } .result.wait { color: var(--amber); }
+  details summary { cursor: pointer; font-weight: 600; font-size: .95rem; }
+  label { display: block; font-size: .8rem; color: var(--muted); margin: 10px 0 4px; }
+  input[type=text], input[type=password], input[type=number] {
+    width: 100%; padding: 9px 10px; border: 1px solid var(--line); border-radius: 8px;
+    background: transparent; color: var(--text); font-size: .95rem; }
+  .row { display: flex; gap: 8px; align-items: center; }
+  .btn { padding: 10px 16px; background: var(--accent); color: #fff; }
+  .btn.secondary { background: transparent; color: var(--text); border: 1px solid var(--line); }
+  #log { font-family: ui-monospace, Consolas, monospace; font-size: .72rem; color: var(--muted);
+         max-height: 140px; overflow-y: auto; white-space: pre-wrap; word-break: break-all; margin-top: 8px; }
+  .note { font-size: .75rem; color: var(--muted); }
+</style>
+</head>
+<body>
+<main>
+  <header>
+    <h1>PC 電源リモート</h1>
+    <span id="dev" class="badge">未接続</span>
+  </header>
+
+  <!-- PC の状態 -->
+  <div class="card pc">
+    <div id="pcicon" class="pcicon">
+      <svg viewBox="0 0 24 24" fill="none" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+        <rect x="3" y="4" width="18" height="12" rx="2"/><path d="M8 20h8M12 16v4"/></svg>
+    </div>
+    <div>
+      <div class="sub">デスクトップ PC</div>
+      <div id="pcstate" class="pcstate">状態不明</div>
+      <div id="pcsub" class="sub">Pico からの報告待ち</div>
+    </div>
+  </div>
+
+  <!-- 操作 -->
+  <div class="card">
+    <button id="press" class="power" disabled>
+      <svg viewBox="0 0 24 24" fill="none" stroke-width="2.2" stroke-linecap="round"><path d="M12 3v9"/><path d="M6.4 6.4a8 8 0 1 0 11.2 0"/></svg>
+      電源ボタンを押す
+    </button>
+    <div class="hint">短押し(0.5 秒)— 停止中の PC を起動します</div>
+    <div class="progress" id="prog"><div id="progbar"></div></div>
+    <div id="result" class="result"></div>
+    <button id="force" class="force" disabled>強制終了(長押し 6 秒)</button>
+  </div>
+
+  <!-- PC の設定 -->
+  <details class="card" id="pcsettings">
+    <summary>PC の設定(状態確認の接続先)</summary>
+    <p class="note" style="margin:10px 0 0">Pico が LAN 内からこの PC に接続を試み、起動中かどうかを判定します。</p>
+    <label>PC の IP アドレス(LAN 内)</label>
+    <input id="pcip" type="text" inputmode="decimal" placeholder="192.168.100.10">
+    <label>確認に使うポート</label>
+    <div class="row">
+      <input id="pcport" type="number" value="445" min="1" max="65535" style="width:40%">
+      <button id="p445" class="btn secondary" type="button">445</button>
+      <button id="p3389" class="btn secondary" type="button">3389</button>
+    </div>
+    <p class="note">445 = Windows ファイル共有 / 3389 = リモートデスクトップ。どちらか開いている方を指定します。</p>
+    <div class="row" style="margin-top:6px">
+      <button id="pcsave" class="btn" disabled>保存して確認</button>
+      <span id="pccur" class="note"></span>
+    </div>
+    <div id="pcresult" class="result" style="text-align:left"></div>
+  </details>
+
+  <!-- 接続設定 -->
+  <details class="card" id="settings">
+    <summary>接続設定</summary>
+    <label>ブローカーホスト(EMQX Cloud の Address)</label>
+    <input id="host" type="text" value="r97f7502.ala.asia-southeast1.emqxsl.com">
+    <label>WebSocket ポート / パス</label>
+    <div class="row">
+      <input id="port" type="number" value="8084" style="width:40%">
+      <input id="path" type="text" value="/mqtt">
+    </div>
+    <label>ユーザー名</label>
+    <input id="user" type="text" value="web01" autocomplete="username">
+    <label>パスワード</label>
+    <input id="pass" type="password" autocomplete="current-password">
+    <label>トピックベース</label>
+    <input id="base" type="text" value="home/pico01">
+    <label class="row" style="color:var(--text)"><input id="remember" type="checkbox"> この端末に設定を保存(パスワード含む)</label>
+    <p class="note">保存はこのブラウザのみ。共用端末では保存しないでください。</p>
+    <div class="row" style="margin-top:10px">
+      <button id="connect" class="btn">接続</button>
+      <button id="disconnect" class="btn secondary" disabled>切断</button>
+    </div>
+    <div id="log"></div>
+  </details>
+</main>
+
+<script>
+const $ = id => document.getElementById(id);
+const FIELDS = ["host", "port", "path", "user", "pass", "base"];
+const STORE_KEY = "pc-power-remote";
+const REASONS = {
+  "busy": "前の操作を実行中のため無視されました",
+  "clock not synced": "Pico の時刻が未同期のため実行されませんでした",
+  "duplicate": "同じ操作が二重に届いたため無視しました",
+  "bad payload": "コマンドの形式が不正です",
+  "unknown cmd": "不明なコマンドです",
+};
+let client = null, picoOnline = false, pcState = "UNKNOWN", pressing = false, waitTimer = null, progTimer = null;
+
+function log(msg) {
+  const el = $("log");
+  el.textContent = `[${new Date().toLocaleTimeString()}] ${msg}\n` + el.textContent;
+}
+function result(msg, cls) { const r = $("result"); r.textContent = msg; r.className = "result " + (cls || ""); }
+
+function loadSettings() {
+  try {
+    const s = JSON.parse(localStorage.getItem(STORE_KEY) || "null");
+    if (!s) { $("settings").open = true; return false; }
+    FIELDS.forEach(f => { if (s[f] != null) $(f).value = s[f]; });
+    $("remember").checked = true;
+    return !!s.pass;
+  } catch (e) { $("settings").open = true; return false; }
+}
+function saveSettings() {
+  try {
+    if ($("remember").checked) {
+      const s = {}; FIELDS.forEach(f => s[f] = $(f).value);
+      localStorage.setItem(STORE_KEY, JSON.stringify(s));
+    } else localStorage.removeItem(STORE_KEY);
+  } catch (e) {}
+}
+
+function refreshButtons() {
+  const ok = client && client.connected && picoOnline && !pressing;
+  $("press").disabled = !ok;
+  $("force").disabled = !ok;
+  $("pcsave").disabled = !(client && client.connected && picoOnline);
+}
+function setDevice(state) {
+  picoOnline = state === "online";
+  const b = $("dev");
+  b.className = "badge" + (state === "online" ? " online" : state === "offline" ? " offline" : "");
+  b.textContent = { online: "Pico オンライン", offline: "Pico オフライン" }[state] || state;
+  refreshButtons();
+}
+function setPc(state) {
+  pcState = state;
+  const on = state === "ON";
+  $("pcicon").classList.toggle("on", on);
+  $("pcstate").textContent = { ON: "起動中", OFF: "停止中" }[state] || "状態不明";
+  $("pcsub").textContent = state === "UNKNOWN" ? "「PC の設定」で IP アドレスを設定してください" : `最終更新 ${new Date().toLocaleTimeString()}`;
+}
+
+function startProgress(ms) {
+  const p = $("prog"), bar = $("progbar");
+  p.style.visibility = "visible"; bar.style.transition = "none"; bar.style.width = "0";
+  requestAnimationFrame(() => { bar.style.transition = `width ${ms}ms linear`; bar.style.width = "100%"; });
+  clearTimeout(progTimer);
+  progTimer = setTimeout(() => { p.style.visibility = "hidden"; }, ms + 1500);
+}
+
+function send(cmd) {
+  if (!client || !client.connected) return;
+  const payload = { cmd, ts: Math.floor(Date.now() / 1000), id: Math.random().toString(36).slice(2, 10) };
+  client.publish(`${$("base").value}/power/cmd`, JSON.stringify(payload), { qos: 1, retain: false });
+  pressing = true; refreshButtons();
+  result("送信しました。Pico の応答を待っています…", "wait");
+  log(`→ ${cmd}`);
+  clearTimeout(waitTimer);
+  waitTimer = setTimeout(() => {
+    pressing = false; refreshButtons();
+    result("Pico から応答がありません", "ng");
+  }, 8000);
+}
+
+$("press").addEventListener("click", () => {
+  if (pcState === "ON" &&
+      !confirm("PC は起動中です。電源ボタンを押すと、Windows の設定によりシャットダウンまたはスリープします。押しますか?")) return;
+  send("press");
+});
+$("force").addEventListener("click", () => {
+  if (!confirm("電源ボタンを 6 秒間押し続けて PC を強制終了します。\n保存していないデータは失われます。実行しますか?")) return;
+  send("long");
+});
+
+// ---- PC の設定 ----
+const IPV4_PRIVATE = /^(10\.\d{1,3}|172\.(1[6-9]|2\d|3[01])|192\.168)\.\d{1,3}\.\d{1,3}$/;
+let pcCfgReceived = false;
+$("p445").addEventListener("click", () => $("pcport").value = 445);
+$("p3389").addEventListener("click", () => $("pcport").value = 3389);
+$("pcsave").addEventListener("click", () => {
+  const host = $("pcip").value.trim(), port = parseInt($("pcport").value, 10);
+  const pr = $("pcresult");
+  if (host && (!IPV4_PRIVATE.test(host) || host.split(".").some(x => +x > 255))) {
+    pr.textContent = "LAN 内の IPv4 アドレス(例 192.168.100.10)を入力してください"; pr.className = "result ng"; return;
+  }
+  if (!(port >= 1 && port <= 65535)) { pr.textContent = "ポート番号が不正です"; pr.className = "result ng"; return; }
+  client.publish(`${$("base").value}/config/pc/set`,
+    JSON.stringify({ host, port, ts: Math.floor(Date.now() / 1000) }), { qos: 1, retain: false });
+  pr.textContent = "保存しています…"; pr.className = "result wait";
+  log(`→ config ${host}:${port}`);
+});
+function onConfig(cfg) {
+  $("pccur").textContent = cfg.host ? `現在: ${cfg.host}:${cfg.port}` : "現在: 未設定";
+  if (!pcCfgReceived) {               // 初回だけ入力欄に反映
+    $("pcip").value = cfg.host || ""; $("pcport").value = cfg.port || 445;
+    if (!cfg.host) $("pcsettings").open = true;
+    pcCfgReceived = true;
+  }
+}
+const CFG_REASONS = { "stale": "時刻のずれで拒否されました(端末の時計を確認)", "invalid host": "IP アドレスが不正です",
+  "invalid port": "ポート番号が不正です", "save failed": "Pico への保存に失敗しました", "bad payload": "形式が不正です" };
+
+function onEvent(ev) {
+  if (ev.event === "config") {
+    const pr = $("pcresult");
+    if (ev.ok) {
+      pr.textContent = ev.host ? `保存しました。数秒で PC の状態が表示されます。` : "状態確認を無効にしました";
+      pr.className = "result ok";
+    } else { pr.textContent = CFG_REASONS[ev.reason] || `保存できませんでした: ${ev.reason}`; pr.className = "result ng"; }
+    return;
+  }
+  const name = ev.cmd === "long" ? "強制終了" : "電源ボタン";
+  if (ev.event === "pressed") {
+    clearTimeout(waitTimer);
+    result(`${name}を押しています…`, "wait");
+    startProgress(ev.ms || 500);
+    waitTimer = setTimeout(() => { pressing = false; refreshButtons(); }, (ev.ms || 500) + 8000);
+  } else if (ev.event === "released") {
+    clearTimeout(waitTimer);
+    pressing = false; refreshButtons();
+    result(ev.cmd === "long" ? "強制終了の操作が完了しました" : "電源ボタンを押しました。起動を確認しています…", "ok");
+  } else if (ev.event === "rejected") {
+    clearTimeout(waitTimer);
+    pressing = false; refreshButtons();
+    const r = String(ev.reason || "");
+    result(r.startsWith("stale") ? "コマンドが古いため実行されませんでした(端末の時計を確認してください)"
+                                  : (REASONS[r] || `実行されませんでした: ${r}`), "ng");
+  }
+}
+
+function connect() {
+  const host = $("host").value.trim();
+  if (!host || !$("user").value || !$("pass").value) { alert("ホスト・ユーザー名・パスワードを入力してください"); return; }
+  saveSettings();
+  const base = $("base").value.trim();
+  const url = `wss://${host}:${$("port").value}${$("path").value}`;
+  log(`接続中 ${url}`);
+  client = mqtt.connect(url, {
+    username: $("user").value, password: $("pass").value,
+    clientId: "web-" + Math.random().toString(16).slice(2, 10),
+    clean: true, reconnectPeriod: 3000, connectTimeout: 10000,
+  });
+  client.on("connect", () => {
+    log("ブローカーに接続しました");
+    $("connect").disabled = true; $("disconnect").disabled = false; $("settings").open = false;
+    client.subscribe([`${base}/status`, `${base}/pc/state`, `${base}/power/event`, `${base}/config/pc`], { qos: 1 });
+    refreshButtons();
+  });
+  client.on("reconnect", () => log("再接続中…"));
+  client.on("close", () => { refreshButtons(); });
+  client.on("error", err => log("エラー: " + err.message));
+  client.on("message", (topic, payload) => {
+    const msg = payload.toString();
+    if (topic === `${base}/status`) { setDevice(msg); log(`Pico: ${msg}`); }
+    else if (topic === `${base}/pc/state`) { setPc(msg); log(`PC: ${msg}`); }
+    else if (topic === `${base}/config/pc`) { try { onConfig(JSON.parse(msg)); } catch (e) {} }
+    else if (topic === `${base}/power/event`) {
+      try { const ev = JSON.parse(msg); log(`← ${ev.event} ${ev.cmd || ""} ${ev.reason || ""}`); onEvent(ev); } catch (e) {}
+    }
+  });
+}
+function disconnect() {
+  if (client) client.end(true);
+  client = null;
+  $("connect").disabled = false; $("disconnect").disabled = true;
+  setDevice("未接続"); log("切断しました");
+}
+
+$("connect").addEventListener("click", connect);
+$("disconnect").addEventListener("click", disconnect);
+if (loadSettings()) connect();
+</script>
+</body>
+</html>
